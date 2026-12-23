@@ -169,6 +169,8 @@ pub struct Hop {
     ttl: u8,
     /// The addrs of this hop and associated counts.
     addrs: IndexMap<IpAddr, usize>,
+    /// The address which responded most recently for this hop.
+    last_addr: Option<IpAddr>,
     /// The total probes sent for this hop.
     total_sent: usize,
     /// The total probes received for this hop.
@@ -225,6 +227,15 @@ impl Hop {
     /// The set of addresses that have responded for this time-to-live.
     pub fn addrs(&self) -> impl Iterator<Item = &IpAddr> {
         self.addrs.keys()
+    }
+
+    /// The address which responded most recently for this time-to-live.
+    ///
+    /// Unlike [`Hop::addrs`], which accumulates every address ever observed, this reflects the
+    /// current path and so follows routing changes.
+    #[must_use]
+    pub const fn last_addr(&self) -> Option<IpAddr> {
+        self.last_addr
     }
 
     pub fn addrs_with_counts(&self) -> impl Iterator<Item = (&IpAddr, &usize)> {
@@ -427,6 +438,7 @@ impl Default for Hop {
         Self {
             ttl: 0,
             addrs: IndexMap::default(),
+            last_addr: None,
             total_sent: 0,
             total_recv: 0,
             total_forward_lost: 0,
@@ -630,6 +642,7 @@ mod state_updater {
                     }
                     let host = complete.host;
                     *hop.addrs.entry(host).or_default() += 1;
+                    hop.last_addr = Some(host);
                     hop.extensions.clone_from(&complete.extensions);
                     hop.last_src_port = complete.src_port.0;
                     hop.last_dest_port = complete.dest_port.0;
@@ -984,6 +997,7 @@ mod tests {
         jmax: Option<f64>,
         jinta: Option<f64>,
         addrs: Option<HashMap<IpAddr, usize>>,
+        last_addr: Option<IpAddr>,
         samples: Option<Vec<f64>>,
         last_src: Option<u16>,
         last_dest: Option<u16>,
@@ -1026,6 +1040,7 @@ mod tests {
     #[test_case(file!("floss_bloss.toml"))]
     #[test_case(file!("non_default_minimum_ttl.toml"))]
     #[test_case(file!("tos.toml"))]
+    #[test_case(file!("route_change.toml"))]
     fn test_scenario(scenario: Scenario) {
         let mut trace = State::new(StateConfig {
             max_flows: 1,
@@ -1057,6 +1072,9 @@ mod tests {
                 Some(actual.addr_count()),
                 expected.addrs.as_ref().map(HashMap::len),
             );
+            if expected.last_addr.is_some() {
+                assert_eq!(actual.last_addr(), expected.last_addr);
+            }
             assert_eq_opt(Some(&actual.total_sent()), expected.total_sent.as_ref());
             assert_eq_opt(Some(&actual.total_recv()), expected.total_recv.as_ref());
             assert_eq_opt_f64(Some(&actual.loss_pct()), expected.loss_pct.as_ref());
