@@ -228,6 +228,15 @@ See the [Getting Started](https://trippy.rs/start/getting-started/) guide.
 
 See the [Features](https://trippy.rs/start/features/) list.
 
+### GeoIp Map Route Lines
+
+With a GeoIp database configured (`--geoip-mmdb-file`), press `m` to show the world map. Trippy draws the current route
+between hops in trace order. Each line is colored by the increase in average RTT from one hop to the next: green
+for less than 10ms, yellow for 10ms to 50ms, red for more than 50ms, and cyan where there are no samples yet. The route
+is redrawn when the path changes.
+
+<img src="docs/map-graph.png" alt="Trippy GeoIp world map with route lines" width="80%"/>
+
 ## Distributions
 
 See the [Distributions](https://trippy.rs/start/installation/) list.
