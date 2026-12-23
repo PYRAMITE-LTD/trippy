@@ -46,13 +46,7 @@ fn render_map_canvas(f: &mut Frame<'_>, app: &TuiApp, rect: Rect, entries: &[Map
         .paint(|ctx| {
             render_map_canvas_world(ctx, theme.map_world);
             ctx.layer();
-            let mut averages = [None; 256];
-            for hop in app.tracer_data().hops_for_flow(app.selected_flow) {
-                if hop.total_recv() > 0 {
-                    averages[usize::from(hop.ttl())] = Some(hop.avg_ms());
-                }
-            }
-            let segments = route_segments(entries, app.tui_config.privacy_max_ttl, &averages);
+            let segments = route_segments(&build_route_path(app));
             for ((x1, y1), (x2, y2), color) in segments {
                 ctx.draw(&ratatui::widgets::canvas::Line {
                     x1,
@@ -254,44 +248,61 @@ fn latency_color(from: Option<f64>, to: Option<f64>) -> Color {
     }
 }
 
-/// Reconstruct TTL order from the location groups. Break at ambiguous
-/// multipath hops, since the addresses alone cannot identify a branch.
-fn route_segments(
-    entries: &[MapEntry],
-    hidden: Option<u8>,
-    averages: &[Option<f64>; 256],
-) -> Vec<(Point, Point, Color)> {
-    let mut hops = std::collections::BTreeMap::new();
-    for entry in entries {
-        let point = (entry.longitude, entry.latitude);
-        for &ttl in &entry.hops {
-            if Some(ttl) > hidden {
-                let slot = hops.entry(ttl).or_insert(Some(point));
-                if *slot != Some(point) {
-                    *slot = None;
-                }
-            }
-        }
-    }
+/// A single geolocated hop on the current route.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RouteHop {
+    point: Point,
+    avg_ms: Option<f64>,
+}
+
+/// Build the current route, in TTL order, from the most recently responding address of each hop.
+///
+/// The map pins show every location ever observed for a hop, but the route line must follow the
+/// path as it is now. Using `Hop::last_addr` (rather than every address in `Hop::addrs`) lets the
+/// line move with routing changes, and limiting it to hops in the latest round drops a stale tail
+/// when the path becomes shorter.
+fn build_route_path(app: &TuiApp) -> Vec<RouteHop> {
+    let flow = app.selected_flow;
+    let tracer_data = app.tracer_data();
+    tracer_data
+        .hops_for_flow(flow)
+        .iter()
+        .filter(|hop| Some(hop.ttl()) > app.tui_config.privacy_max_ttl)
+        .filter(|hop| tracer_data.is_in_round(hop, flow))
+        .filter_map(|hop| {
+            let addr = hop.last_addr()?;
+            let geo = app.geoip_lookup.lookup(addr).unwrap_or_default()?;
+            let (latitude, longitude, _) = geo.coordinates()?;
+            Some(RouteHop {
+                point: (longitude, latitude),
+                avg_ms: (hop.total_recv() > 0).then(|| hop.avg_ms()),
+            })
+        })
+        .collect()
+}
+
+/// Join consecutive geolocated hops of the route with latency-coloured lines.
+///
+/// Hops without a location are skipped, so the line connects the nearest located neighbours.
+fn route_segments(path: &[RouteHop]) -> Vec<(Point, Point, Color)> {
     let mut lines = Vec::new();
-    for ((a, from), (b, to)) in hops.into_iter().tuple_windows() {
-        if let (Some((x, y)), Some((u, v))) = (from, to) {
-            let color = latency_color(averages[usize::from(a)], averages[usize::from(b)]);
-            let dx = u - x;
-            if dx.abs() > 180.0 {
-                // Split at the date line to avoid crossing the entire map.
-                let edge = -180.0 * dx.signum();
-                let width = 2.0_f64.mul_add(edge, dx);
-                if width.abs() > f64::EPSILON {
-                    let lat = (v - y).mul_add((edge - x) / width, y);
-                    lines.push(((x, y), (edge, lat), color));
-                    lines.push(((-edge, lat), (u, v), color));
-                } else if (y - v).abs() > f64::EPSILON {
-                    lines.push(((x, y), (x, v), color));
-                }
-            } else if (x, y) != (u, v) {
-                lines.push(((x, y), (u, v), color));
+    for (from, to) in path.iter().tuple_windows() {
+        let ((x, y), (u, v)) = (from.point, to.point);
+        let color = latency_color(from.avg_ms, to.avg_ms);
+        let dx = u - x;
+        if dx.abs() > 180.0 {
+            // Split at the date line to avoid crossing the entire map.
+            let edge = -180.0 * dx.signum();
+            let width = 2.0_f64.mul_add(edge, dx);
+            if width.abs() > f64::EPSILON {
+                let lat = (v - y).mul_add((edge - x) / width, y);
+                lines.push(((x, y), (edge, lat), color));
+                lines.push(((-edge, lat), (u, v), color));
+            } else if (y - v).abs() > f64::EPSILON {
+                lines.push(((x, y), (x, v), color));
             }
+        } else if (x, y) != (u, v) {
+            lines.push(((x, y), (u, v), color));
         }
     }
     lines
@@ -301,34 +312,32 @@ fn route_segments(
 mod route_tests {
     use super::*;
 
-    fn pin(longitude: f64, hops: &[u8]) -> MapEntry {
-        MapEntry {
-            longitude,
-            latitude: 0.0,
-            hops: hops.to_vec(),
-            radius: 0,
-            location: String::new(),
-            long_name: String::new(),
+    fn hop(longitude: f64, avg_ms: Option<f64>) -> RouteHop {
+        RouteHop {
+            point: (longitude, 0.0),
+            avg_ms,
         }
     }
 
     #[test]
-    fn route_order_gaps_and_privacy() {
-        let pins = [pin(20., &[4]), pin(10., &[1, 2, 5])];
+    fn route_order_and_colors() {
         let a = (10., 0.);
         let b = (20., 0.);
-        let mut avg = [None; 256];
-        avg[2] = Some(5.0);
-        avg[4] = Some(70.0);
-        avg[5] = Some(80.0);
+        let path = [
+            hop(10., Some(5.0)),
+            hop(20., Some(70.0)),
+            hop(10., Some(80.0)),
+        ];
         assert_eq!(
-            route_segments(&pins, None, &avg),
+            route_segments(&path),
             vec![(a, b, Color::LightRed), (b, a, Color::Yellow)]
         );
-        assert_eq!(
-            route_segments(&pins, Some(2), &avg),
-            vec![(b, a, Color::Yellow)]
-        );
+    }
+
+    #[test]
+    fn same_location_draws_nothing() {
+        let path = [hop(10., None), hop(10., None)];
+        assert_eq!(route_segments(&path), Vec::new());
     }
 
     #[test]
@@ -343,16 +352,10 @@ mod route_tests {
     }
 
     #[test]
-    fn ambiguous_hop_breaks_path() {
-        let pins = [pin(10., &[1, 2]), pin(20., &[2, 3])];
-        assert_eq!(route_segments(&pins, None, &[None; 256]), Vec::new());
-    }
-
-    #[test]
     fn crosses_date_line() {
-        let pins = [pin(170., &[1]), pin(-170., &[2])];
+        let path = [hop(170., None), hop(-170., None)];
         assert_eq!(
-            route_segments(&pins, None, &[None; 256]),
+            route_segments(&path),
             vec![
                 ((170., 0.), (180., 0.), Color::Cyan),
                 ((-180., 0.), (-170., 0.), Color::Cyan),
