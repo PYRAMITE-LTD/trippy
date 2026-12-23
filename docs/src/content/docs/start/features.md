@@ -30,6 +30,7 @@ sidebar:
   - Per hop round-trip-time (RTT) history and frequency distributing charts
   - Interactive chart of RTT for all hops in a trace with zooming capability
   - Interactive GeoIp world map
+    - Route lines joining hops in trace order, colored by the increase in RTT between hops
   - Isolate and filter by individual tracing flows
   - Customizable color theme & key bindings
   - Customizable column order and visibility

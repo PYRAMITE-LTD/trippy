@@ -10,6 +10,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Added translations for locale `zh-TW` ([#1630](https://github.com/fujiapple852/trippy/pull/1630))
+- Added latency-colored route lines between hops on the GeoIp world map
 
 ### Changed
 

@@ -127,6 +127,20 @@ Lookup and display `short` (or `long` or `location` or `off`) GeoIp information 
 trip example.com --geoip-mmdb-file GeoLite2-City.mmdb --tui-geoip-mode short
 ```
 
+With a GeoIp database configured, press `m` to toggle the world map. The map shows a pin for every location seen
+for each hop and draws the current route between hops in trace order. Each line is colored by the increase in
+average RTT from one hop to the next:
+
+| Color  | Increase in average RTT |
+| ------ | ----------------------- |
+| Green  | less than 10ms          |
+| Yellow | 10ms to 50ms            |
+| Red    | more than 50ms          |
+| Cyan   | no RTT samples yet      |
+
+The route follows the most recently responding host of each hop, so it is redrawn when the path changes. Hops hidden
+by `--tui-privacy-max-ttl` are left out of the route.
+
 Parse `icmp` extensions:
 
 ```shell
